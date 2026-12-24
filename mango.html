@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Mango Guard</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{overflow:hidden;background:#9fd8c4;font:600 16px system-ui,sans-serif;color:#1b1630;touch-action:none;user-select:none}
+canvas{display:block}
+#hud{position:fixed;top:12px;left:12px;display:flex;gap:10px;flex-wrap:wrap;pointer-events:none}
+#hud span,#back{background:#fff;border:2px solid #1b1630;border-radius:99px;padding:6px 14px;box-shadow:3px 3px 0 #1b1630;font-variant-numeric:tabular-nums}
+#back{position:fixed;bottom:12px;left:12px;color:inherit;text-decoration:none}
+#toast{position:fixed;top:18%;width:100%;text-align:center;font:900 40px system-ui;color:#fff;text-shadow:3px 3px 0 #1b1630;pointer-events:none;opacity:0}
+#toast.show{animation:t 1.1s ease-out}
+@keyframes t{0%{opacity:0;scale:.5}20%{opacity:1;scale:1.15}80%{opacity:1;scale:1}100%{opacity:0;translate:0 -30px}}
+#menu{position:fixed;inset:0;display:grid;place-items:center;background:#1b163066;text-align:center;padding:16px}
+#menu>div{background:#fbf7ef;border:3px solid #1b1630;border-radius:24px;padding:26px 30px;box-shadow:8px 8px 0 #1b1630;max-width:470px}
+h1{font-size:42px;line-height:1.1;font-weight:900}
+p{margin:10px 0;line-height:1.55;font-weight:500}
+button{font:800 17px system-ui;background:#4f5dff;color:#fff;border:3px solid #1b1630;border-radius:18px;padding:11px 24px;cursor:pointer;box-shadow:4px 4px 0 #1b1630;margin:8px 4px 0}
+button:hover{translate:0 -2px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="hud"><span id="mangoes">🥭 12</span><span id="wave">wave 1</span><span id="score">★ 0</span></div>
+<div id="toast"></div>
+<div style="position:fixed;right:12px;bottom:12px;z-index:2;background:#fff;border:2px solid #1b1630;border-radius:99px;padding:4px 12px;font-size:13px">Game generated with AI (Claude Code)</div>
+<a id="back" href="index.html">← back</a>
+<div id="menu"><div>
+  <h1 id="title">Mango Guard 🥭</h1>
+  <p id="intro">Monkeys want your mangoes. Hit them with your <b>chappal</b>. Walk over a dropped mango to put it back.</p>
+  <p id="help"><b>WASD / arrows</b> move · <b>click</b> throws where you point · <b>Space</b> throws at the nearest monkey.<br>On a phone: tap to walk, throwing is automatic.</p>
+  <div id="choices"><button id="go">Guard the mangoes</button></div>
+</div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $ = id => document.getElementById(id);
+const R = 17;                                             // orchard radius
+
+// --- scene ---
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#9fd8c4');
+const camera = new THREE.PerspectiveCamera(45, 1, .1, 300);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+scene.add(new THREE.HemisphereLight('#fff6e0', '#4f8a5c', 1.5));
+const sun = new THREE.DirectionalLight('#ffe0ab', 1.8); sun.position.set(-12, 25, 10); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, {left: -25, right: 25, top: 25, bottom: -25}); scene.add(sun);
+
+const mats = {};
+const mat = c => mats[c] ||= new THREE.MeshLambertMaterial({color: c, flatShading: true});
+const geo = {box: new THREE.BoxGeometry(1, 1, 1), cone: new THREE.ConeGeometry(1, 1, 7), cyl: new THREE.CylinderGeometry(1, 1, 1, 24), ball: new THREE.IcosahedronGeometry(1, 1)};
+function part(parent, shape, color, [sx, sy, sz], [x, y, z] = [0, 0, 0]) {
+  const m = new THREE.Mesh(geo[shape], mat(color)); m.scale.set(sx, sy, sz); m.position.set(x, y, z);
+  m.castShadow = true; parent.add(m); return m;
+}
+const group = (parent = scene) => { const g = new THREE.Group(); parent.add(g); return g; };
+
+// ground, trees, the stall
+part(scene, 'cyl', '#7cbf6b', [R + 3, 1, R + 3], [0, -.5, 0]).receiveShadow = true;
+part(scene, 'cyl', '#d9b57c', [5, .1, 5], [0, .02, 0]).receiveShadow = true;
+for (let i = 0; i < 26; i++) {
+  const a = i / 26 * Math.PI * 2, d = R + 1 + Math.random() * 1.5, t = group();
+  part(t, 'cyl', '#7a5236', [.35, 2, .35], [0, 1, 0]);
+  part(t, 'ball', i % 2 ? '#2f7d4f' : '#3c9160', [1.8, 1.6, 1.8], [0, 2.9, 0]);
+  for (let k = 0; k < 3; k++) part(t, 'ball', '#ffb627', [.2, .25, .2], [Math.random() * 2 - 1, 2.4 + Math.random(), 1.6]);
+  t.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+  if (Math.sin(a) > .7) t.scale.setScalar(.55);           // keep the near side low so it does not hide the game
+}
+part(scene, 'cyl', '#a9713f', [1.6, .7, 1.6], [0, .35, 0]);
+const pile = group();
+for (let i = 0; i < 24; i++) {
+  const a = i * 2.4, d = Math.sqrt(i % 14 / 14) * 1.25;
+  part(pile, 'ball', i % 3 ? '#ffb627' : '#ff8a27', [.34, .42, .34], [Math.cos(a) * d, .95 + (i > 13 ? .5 : 0), Math.sin(a) * d]);
+}
+
+// --- characters ---
+function person() {
+  const g = group();
+  const legs = [-.22, .22].map(x => part(g, 'box', '#2b2647', [.3, .7, .3], [x, .35, 0]));
+  part(g, 'box', '#ef4d3c', [.9, .9, .55], [0, 1.15, 0]);
+  part(g, 'ball', '#e0a577', [.45, .45, .45], [0, 2, 0]);
+  part(g, 'ball', '#1b1630', [.48, .28, .48], [0, 2.3, -.04]);
+  for (const x of [-.16, .16]) part(g, 'box', '#1b1630', [.08, .12, .08], [x, 2.05, .43]);
+  return {g, legs};
+}
+function monkey(kind) {
+  const k = {normal: 1, quick: .75, big: 1.45, king: 2.6}[kind], fur = {normal: '#9a6b47', quick: '#c98d4f', big: '#6e4a3a', king: '#4a3550'}[kind];
+  const g = group();
+  const legs = [-.25, .25].map(x => part(g, 'box', fur, [.26, .5, .26], [x, .25, 0]));
+  part(g, 'ball', fur, [.55, .55, .7], [0, .8, 0]);
+  part(g, 'ball', fur, [.48, .45, .45], [0, 1.45, .25]);
+  part(g, 'ball', '#f2c9a0', [.32, .3, .2], [0, 1.38, .6]);
+  for (const x of [-.48, .48]) part(g, 'ball', '#f2c9a0', [.18, .18, .1], [x, 1.6, .2]);
+  for (const x of [-.14, .14]) part(g, 'box', '#1b1630', [.08, .1, .08], [x, 1.55, .74]);
+  part(g, 'box', fur, [.12, .12, .8], [0, .95, -.9]).rotation.x = .7;
+  if (kind === 'king') for (const x of [-.25, 0, .25]) part(g, 'cone', '#ffd84d', [.14, .35, .14], [x, 2, .2]);
+  const held = part(g, 'ball', '#ffb627', [.3, .36, .3], [0, 1, .8]); held.visible = false;
+  g.scale.setScalar(k);
+  return {g, legs, held, k};
+}
+
+// --- sound ---
+let audio;
+function beep(freq, len = .1, type = 'square', vol = .06, slide = freq) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(slide, t + len);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
+}
+function toast(text) { const t = $('toast'); t.textContent = text; t.className = ''; void t.offsetWidth; t.className = 'show'; }
+
+// --- game state ---
+const hero = person();
+let monkeys = [], shots = [], drops = [], poofs = [], queue = [], game;
+const fresh = () => ({on: false, x: 0, z: 3, basket: 12, wave: 0, score: 0, combo: 0, cool: 0, wait: 0, rate: .45, speed: 8, multi: 1, pierce: 0});
+const clear = list => { list.forEach(o => scene.remove(o.g)); list.length = 0; };
+
+function startWave() {
+  game.wave++; queue = [];
+  for (let i = 0; i < 3 + game.wave * 2; i++)
+    queue.push(game.wave > 2 && i % 5 === 4 ? 'big' : game.wave > 1 && i % 3 === 2 ? 'quick' : 'normal');
+  if (game.wave % 4 === 0) { queue.push('king'); toast('👑 The Monkey King!'); } else toast(`Wave ${game.wave}`);
+  game.on = true; $('menu').hidden = true;
+}
+function spawn(kind) {
+  const a = Math.random() * Math.PI * 2, m = monkey(kind);
+  Object.assign(m, {x: Math.cos(a) * R, z: Math.sin(a) * R, hp: {normal: 1, quick: 1, big: 3, king: 14}[kind], carry: 0, stun: 0, kind,
+    speed: {normal: 3.2, quick: 5.2, big: 2.4, king: 1.8}[kind] * (1 + Math.min(game.wave, 15) * .035)});
+  monkeys.push(m);
+}
+function throwAt(x, z) {
+  if (!game.on || game.cool > 0) return;
+  game.cool = game.rate;
+  const base = Math.atan2(x - game.x, z - game.z); hero.g.rotation.y = base;
+  for (let i = 0; i < game.multi; i++) {
+    const a = base + (i - (game.multi - 1) / 2) * .22, g = group();
+    part(g, 'box', '#4f5dff', [.45, .14, .8]); part(g, 'box', '#ffd84d', [.3, .12, .12], [0, .1, .12]);
+    shots.push({g, x: game.x, z: game.z, vx: Math.sin(a) * 22, vz: Math.cos(a) * 22, life: 1, hp: 1 + game.pierce, seen: new Set()});
+  }
+  beep(520, .09, 'triangle', .08, 180);
+}
+const nearest = () => monkeys.reduce((a, m) => !a || Math.hypot(m.x - game.x, m.z - game.z) < Math.hypot(a.x - game.x, a.z - game.z) ? m : a, null);
+
+function dropMangoes(m) {
+  for (let i = 0; i < m.carry; i++) {
+    const g = group(); part(g, 'ball', '#ffb627', [.35, .42, .35]);
+    drops.push({g, x: m.x + Math.random() - .5, z: m.z + Math.random() - .5});
+  }
+  m.carry = 0; m.held.visible = false;
+}
+function poof(x, z, color) {
+  for (let i = 0; i < 9; i++) {
+    const g = group(); part(g, 'box', color, [.2, .2, .2]);
+    poofs.push({g, x, y: 1, z, vx: Math.random() * 8 - 4, vy: Math.random() * 7, vz: Math.random() * 8 - 4, life: .6});
+  }
+}
+function hit(m, shot) {
+  m.hp--; m.stun = .25; dropMangoes(m);
+  const len = Math.hypot(shot.vx, shot.vz), push = m.kind === 'king' ? .2 : 1.1;
+  m.x += shot.vx / len * push; m.z += shot.vz / len * push;
+  beep(160, .12, 'sawtooth', .1, 90);
+  if (m.hp > 0) return;
+  game.combo++; const pts = ({normal: 10, quick: 15, big: 30, king: 200}[m.kind]) * Math.min(game.combo, 10);
+  game.score += pts; if (game.combo % 5 === 0) toast(`Combo ×${game.combo}!`);
+  poof(m.x, m.z, '#f2c9a0'); beep(700, .14, 'square', .06, 1300);
+  scene.remove(m.g); monkeys.splice(monkeys.indexOf(m), 1);
+}
+
+const UPGRADES = [
+  ['⚡ Faster throws', g => g.rate *= .75],
+  ['🩴 One more chappal', g => g.multi++],
+  ['👟 Faster feet', g => g.speed *= 1.18],
+  ['🎯 Goes through one more', g => g.pierce++],
+  ['🥭 Four fresh mangoes', g => g.basket += 4],
+];
+function menu(title, intro, buttons) {
+  $('title').textContent = title; $('intro').innerHTML = intro; $('help').hidden = true;
+  $('choices').textContent = '';
+  for (const [label, fn] of buttons) { const b = $('choices').appendChild(document.createElement('button')); b.textContent = label; b.onclick = fn; }
+  $('menu').hidden = false;
+}
+function waveDone() {
+  game.on = false; game.basket += drops.length; clear(drops); clear(shots); keys.clear(); walk = null;
+  const picks = [...UPGRADES].sort(() => Math.random() - .5).slice(0, 3);
+  menu(`Wave ${game.wave} cleared!`, 'Pick one upgrade.', picks.map(([label, fn]) => [label, () => { fn(game); startWave(); }]));
+}
+function end() {
+  game.on = false; keys.clear(); walk = null;
+  let best = 0; try { best = +localStorage.mangoBest || 0; localStorage.mangoBest = Math.max(best, game.score); } catch {}
+  menu('No mangoes left 🙈', `You reached wave ${game.wave} with <b>${game.score}</b> points.${game.score > best ? ' New best! 🎉' : ` Best: ${best}.`}`, [['Play again', start]]);
+}
+function start() {
+  audio ||= new AudioContext(); audio.resume();
+  clear(monkeys); clear(shots); clear(drops); clear(poofs);
+  game = window.game = fresh(); game.peek = () => monkeys;   // handy for testing from the console
+  startWave();
+}
+$('go').onclick = start;
+game = window.game = fresh();
+
+// --- input ---
+const keys = new Set(), ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1), spot = new THREE.Vector3();
+let walk = null;
+addEventListener('keydown', e => { const k = e.key.toLowerCase(); if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); keys.add(k); });
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+addEventListener('pointerdown', e => {
+  if (!game.on) return;
+  ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  if (!ray.ray.intersectPlane(floor, spot)) return;
+  if (e.pointerType === 'touch') walk = {x: spot.x, z: spot.z}; else throwAt(spot.x, spot.z);
+});
+
+function update(dt) {
+  game.cool -= dt;
+  const down = (...k) => k.some(x => keys.has(x));
+  let dx = down('d', 'arrowright') - down('a', 'arrowleft'), dz = down('s', 'arrowdown') - down('w', 'arrowup');
+  if (dx || dz) walk = null;
+  else if (walk) { dx = walk.x - game.x; dz = walk.z - game.z; if (Math.hypot(dx, dz) < .3) walk = null, dx = dz = 0; }
+  const len = Math.hypot(dx, dz);
+  if (len) {
+    game.x += dx / len * game.speed * dt; game.z += dz / len * game.speed * dt;
+    const out = Math.hypot(game.x, game.z) / (R - 1); if (out > 1) game.x /= out, game.z /= out;
+    hero.g.rotation.y = Math.atan2(dx, dz);
+  }
+  hero.legs.forEach((l, i) => l.rotation.x = len ? Math.sin(performance.now() / 70 + i * Math.PI) * .8 : 0);
+  const target = nearest();
+  if (target && (keys.has(' ') || (walk && Math.hypot(target.x - game.x, target.z - game.z) < 12))) throwAt(target.x, target.z);
+
+  game.wait -= dt;
+  if (queue.length && game.wait <= 0) { spawn(queue.shift()); game.wait = Math.max(.35, 1.3 - game.wave * .08); }
+
+  for (const m of [...monkeys]) {
+    m.stun -= dt;
+    let tx = 0, tz = 0;                                     // go to the basket...
+    if (m.carry) { const a = Math.atan2(m.z, m.x); tx = Math.cos(a) * (R + 2); tz = Math.sin(a) * (R + 2); }   // ...then run away
+    else {
+      const d = drops.find(d => Math.hypot(d.x - m.x, d.z - m.z) < 4);
+      if (d) { tx = d.x; tz = d.z; if (Math.hypot(d.x - m.x, d.z - m.z) < .6) { m.carry = 1; m.held.visible = true; scene.remove(d.g); drops.splice(drops.indexOf(d), 1); } }
+    }
+    const ax = tx - m.x, az = tz - m.z, dist = Math.hypot(ax, az) || 1;
+    if (m.stun <= 0) { m.x += ax / dist * m.speed * dt; m.z += az / dist * m.speed * dt; m.g.rotation.y = Math.atan2(ax, az); }
+    if (!m.carry && Math.hypot(m.x, m.z) < 1.9 && game.basket) {
+      m.carry = Math.min(game.basket, m.kind === 'king' ? 4 : 1); game.basket -= m.carry; m.held.visible = true; game.combo = 0; beep(300, .2, 'square', .08, 120);
+    }
+    if (m.carry && Math.hypot(m.x, m.z) > R) { scene.remove(m.g); monkeys.splice(monkeys.indexOf(m), 1); toast('A mango got away!'); continue; }
+    m.g.position.set(m.x, m.stun > 0 ? .5 : Math.abs(Math.sin(performance.now() / 110 + m.x)) * .25, m.z);
+    m.legs.forEach((l, i) => l.rotation.x = Math.sin(performance.now() / 60 + i * Math.PI) * .9);
+  }
+  for (const s of [...shots]) {
+    s.life -= dt; s.x += s.vx * dt; s.z += s.vz * dt; s.g.position.set(s.x, 1.1, s.z); s.g.rotation.y += dt * 18;
+    for (const m of [...monkeys]) {
+      if (s.hp > 0 && !s.seen.has(m) && Math.hypot(m.x - s.x, m.z - s.z) < .8 * m.k) { s.seen.add(m); s.hp--; hit(m, s); }
+    }
+    if (s.life <= 0 || s.hp <= 0) { scene.remove(s.g); shots.splice(shots.indexOf(s), 1); }
+  }
+  for (const d of [...drops]) {
+    d.g.position.set(d.x, .45 + Math.sin(performance.now() / 200) * .12, d.z);
+    if (Math.hypot(d.x - game.x, d.z - game.z) < 1.2) { game.basket++; scene.remove(d.g); drops.splice(drops.indexOf(d), 1); beep(880, .1, 'sine', .12, 1320); }
+  }
+  const carried = monkeys.reduce((n, m) => n + m.carry, 0);
+  if (!game.basket && !carried && !drops.length) end();
+  else if (!queue.length && !monkeys.length) waveDone();
+}
+
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  if (game.on) update(dt);
+  for (const p of [...poofs]) {
+    p.life -= dt; p.vy -= 20 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.g.position.set(p.x, p.y, p.z);
+    if (p.life <= 0) { scene.remove(p.g); poofs.splice(poofs.indexOf(p), 1); }
+  }
+  hero.g.position.set(game.x, 0, game.z);
+  pile.children.forEach((m, i) => m.visible = i < game.basket);
+  const far = Math.max(1, 1.35 / camera.aspect);             // pull back on tall screens
+  camera.position.set(game.x * .25, 25 * far, (21 + game.z * .2) * far); camera.lookAt(game.x * .25, 0, game.z * .2);
+  $('mangoes').textContent = `🥭 ${game.basket}`; $('wave').textContent = `wave ${game.wave || 1}`; $('score').textContent = `★ ${game.score}`;
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

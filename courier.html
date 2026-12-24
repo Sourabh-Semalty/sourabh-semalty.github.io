@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Hill Courier</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{overflow:hidden;background:#f6b98a;font:600 16px system-ui,sans-serif;color:#1b1630;touch-action:none;user-select:none}
+canvas{display:block}
+#hud{position:fixed;top:12px;left:12px;right:12px;display:flex;gap:10px;flex-wrap:wrap;pointer-events:none}
+#hud span,#back{background:#fff;border:2px solid #1b1630;border-radius:99px;padding:6px 14px;box-shadow:3px 3px 0 #1b1630;font-variant-numeric:tabular-nums}
+#back{position:fixed;bottom:12px;left:12px;color:inherit;text-decoration:none}
+#toast{position:fixed;top:22%;width:100%;text-align:center;font:900 40px system-ui;color:#fff;text-shadow:3px 3px 0 #1b1630;pointer-events:none;opacity:0}
+#toast.show{animation:t .9s ease-out}
+@keyframes t{0%{opacity:0;scale:.5}20%{opacity:1;scale:1.15}80%{opacity:1;scale:1}100%{opacity:0;translate:0 -30px}}
+#menu{position:fixed;inset:0;display:grid;place-items:center;background:#1b163066;text-align:center;padding:16px}
+#menu div{background:#fbf7ef;border:3px solid #1b1630;border-radius:24px;padding:26px 30px;box-shadow:8px 8px 0 #1b1630;max-width:430px}
+h1{font-size:44px;line-height:1.1;font-weight:900}
+p{margin:10px 0;line-height:1.55;font-weight:500}
+button{font:800 18px system-ui;background:#4f5dff;color:#fff;border:3px solid #1b1630;border-radius:99px;padding:11px 30px;cursor:pointer;box-shadow:4px 4px 0 #1b1630;margin-top:8px}
+#menu[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="hud"><span id="time">⏱ 60</span><span id="score">★ 0</span><span id="load">📦 0</span><span id="speed">0 km/h</span></div>
+<div id="toast"></div>
+<div style="position:fixed;right:12px;bottom:12px;z-index:2;background:#fff;border:2px solid #1b1630;border-radius:99px;padding:4px 12px;font-size:13px">Game generated with AI (Claude Code)</div>
+<a id="back" href="index.html">← back</a>
+<div id="menu"><div>
+  <h1>Hill Courier 🛵</h1>
+  <p id="intro">Grab <b>parcels</b>, then ride through a <b>yellow gate</b> to deliver them. More parcels at once means a bigger score. Hit a cow or a truck and you drop everything.</p>
+  <p><b>← →</b> steer · <b>↓</b> brake · <b>Space</b> boost<br>On a phone: hold the left or right side.</p>
+  <button id="go">Ride</button>
+</div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $ = id => document.getElementById(id);
+
+// --- scene ---
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#f6b98a');
+scene.fog = new THREE.Fog('#f6b98a', 60, 230);
+const camera = new THREE.PerspectiveCamera(62, 1, .1, 600);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+scene.add(new THREE.HemisphereLight('#fff4df', '#4a6b52', 1.6));
+const sun = new THREE.DirectionalLight('#ffd9a0', 1.8); sun.position.set(-4, 8, 3); scene.add(sun);
+
+// --- the road is two waves: curve(z) is left/right, hill(z) is up/down. z grows as you ride ---
+const curve = z => 13 * Math.sin(z / 85) + 6 * Math.sin(z / 37);
+const hill = z => 3.5 * Math.sin(z / 62);
+const place = (o, z, off, y = 0) => o.position.set(curve(z) + off, hill(z) + y, -z);
+const HALF = 6;
+
+const mats = {};
+const mat = c => mats[c] ||= new THREE.MeshLambertMaterial({color: c, flatShading: true});
+const geo = {box: new THREE.BoxGeometry(1, 1, 1), cone: new THREE.ConeGeometry(1, 1, 7), cyl: new THREE.CylinderGeometry(1, 1, 1, 10), ball: new THREE.IcosahedronGeometry(1, 0)};
+function part(parent, shape, color, [sx, sy, sz], [x, y, z] = [0, 0, 0]) {
+  const m = new THREE.Mesh(geo[shape], mat(color)); m.scale.set(sx, sy, sz); m.position.set(x, y, z); parent.add(m); return m;
+}
+
+// road chunks, recycled as you pass them
+const CHUNK = 40, chunks = [];
+function ribbon(z0, a, b, y, color) {
+  const v = [];
+  for (let i = 0; i < 16; i++) {
+    const z = z0 + i * CHUNK / 16, w = z0 + (i + 1) * CHUNK / 16;
+    const p = (s, off) => [curve(s) + off, hill(s) + y, -s];
+    v.push(...p(z, a), ...p(z, b), ...p(w, b), ...p(z, a), ...p(w, b), ...p(w, a));
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.computeVertexNormals();
+  return new THREE.Mesh(g, mat(color));
+}
+function chunk(z0) {
+  const g = new THREE.Group(); g.userData.z0 = z0;
+  g.add(ribbon(z0, -HALF, HALF, 0, '#4b4860'), ribbon(z0, -HALF - .6, -HALF, .02, '#fbf7ef'), ribbon(z0, HALF, HALF + .6, .02, '#fbf7ef'),
+        ribbon(z0, -26, -HALF - .6, -.05, '#5d9b63'), ribbon(z0, HALF + .6, 26, -.05, '#6aaa6c'), ribbon(z0, -90, -26, -.3, '#4f8a5c'), ribbon(z0, 26, 90, -.3, '#4f8a5c'));
+  for (let s = z0; s < z0 + CHUNK; s += 8) g.add(ribbon(s, -.12, .12, .03, '#ffd84d')).children.at(-1).geometry.setDrawRange(0, 12);
+  for (let i = 0; i < 16; i++) {
+    const t = new THREE.Group(), z = z0 + Math.random() * CHUNK, off = (Math.random() < .5 ? -1 : 1) * (HALF + 3 + Math.random() * 24), k = .7 + Math.random();
+    if (i % 8 === 0) { part(t, 'box', ['#ff7aa8', '#ffd84d', '#8f98ff'][i % 3], [3, 2.4, 3], [0, 1.2, 0]); part(t, 'cone', '#c2412d', [2.7, 1.6, 2.7], [0, 3.2, 0]).rotation.y = Math.PI / 7; }
+    else { part(t, 'cyl', '#6b4a33', [.25, 1.4, .25], [0, .7, 0]); part(t, 'cone', '#2f6b4f', [1.4, 2.6, 1.4], [0, 2.4, 0]); part(t, 'cone', '#3a7d5c', [1, 2, 1], [0, 3.6, 0]); t.scale.setScalar(k); }
+    place(t, z, off); g.add(t);
+  }
+  scene.add(g); return g;
+}
+// far mountains follow the camera
+const far = new THREE.Group(); scene.add(far);
+for (let i = 0; i < 14; i++) {
+  const x = -190 + i * 29, h = 35 + Math.random() * 45;
+  part(far, 'cone', i % 2 ? '#8a7aa8' : '#73678f', [34, h, 20], [x, h / 2 - 8, -215 - Math.random() * 10]);
+}
+const sunDisc = part(far, 'ball', '#fff1b0', [14, 14, 14], [40, 62, -228]);
+sunDisc.material = new THREE.MeshBasicMaterial({color: '#fff1b0', fog: false});
+
+// --- scooter and rider ---
+const bike = new THREE.Group(), lean = new THREE.Group(); bike.add(lean); scene.add(bike);
+for (const z of [-.75, .75]) part(lean, 'cyl', '#1b1630', [.42, .28, .42], [0, .42, z]).rotation.z = Math.PI / 2;
+part(lean, 'box', '#ef4d3c', [.6, .45, 1.5], [0, .8, .1]);
+part(lean, 'box', '#ef4d3c', [.55, .8, .25], [0, 1.05, -.75]);
+part(lean, 'box', '#1b1630', [.95, .1, .1], [0, 1.55, -.75]);
+part(lean, 'box', '#4f5dff', [.62, .8, .42], [0, 1.55, .15]);
+part(lean, 'ball', '#ffd84d', [.34, .34, .34], [0, 2.22, .1]);
+part(lean, 'box', '#2b2647', [.64, .28, .7], [0, 1.08, .05]);
+const stack = new THREE.Group(); lean.add(stack);
+
+// --- things on the road ---
+const KINDS = {
+  parcel(g) { part(g, 'box', '#d69a5b', [1.2, 1.2, 1.2], [0, 1, 0]); part(g, 'box', '#ef4d3c', [1.25, .25, 1.25], [0, 1, 0]); },
+  cow(g) {
+    part(g, 'box', '#fbf7ef', [2.3, 1.1, 1.1], [0, 1.2, 0]); part(g, 'box', '#1b1630', [.8, 1.13, 1.13], [-.4, 1.2, 0]);
+    part(g, 'box', '#fbf7ef', [.8, .8, .8], [1.4, 1.8, 0]); part(g, 'box', '#ffb0a0', [.3, .4, .6], [1.9, 1.65, 0]);
+    for (const x of [-.8, .8]) for (const z of [-.35, .35]) part(g, 'box', '#e6dfd0', [.28, .8, .28], [x, .4, z]);
+  },
+  truck(g) {
+    part(g, 'box', '#12a873', [2.6, 2.4, 3.8], [0, 1.9, -.6]); part(g, 'box', '#ffd84d', [2.6, 1.8, 1.5], [0, 1.6, 2.1]);
+    part(g, 'box', '#8fd3ff', [2.3, .7, .1], [0, 2, 2.87]); part(g, 'box', '#ef4d3c', [2.65, .3, 3.85], [0, 2.4, -.6]);
+    for (const x of [-1.2, 1.2]) for (const z of [-1.7, 1.9]) part(g, 'cyl', '#1b1630', [.55, .4, .55], [x, .55, z]).rotation.z = Math.PI / 2;
+  },
+  gate(g) {
+    for (const x of [-HALF, HALF]) part(g, 'cyl', '#ffd84d', [.3, 5, .3], [x, 2.5, 0]);
+    part(g, 'box', '#ffd84d', [HALF * 2 + .6, 1, .4], [0, 5.2, 0]);
+  },
+};
+const SIZE = {parcel: [1.2, 1.2], cow: [1.7, 1.2], truck: [1.8, 3.2], gate: [HALF + 1, 1.5]};
+let things = [];
+function add(kind, z, off) {
+  const mesh = new THREE.Group(); KINDS[kind](mesh); scene.add(mesh);
+  const t = {kind, z, off, mesh, vz: kind === 'truck' ? -11 : 0, vx: kind === 'cow' ? (Math.random() - .5) * 2.4 : 0, passed: false};
+  things.push(t); return t;
+}
+const rand = () => (Math.random() * 2 - 1) * (HALF - 1.2);
+
+// --- sound, made with oscillators so there are no audio files ---
+let audio, engine, engineGain;
+function beep(freq, len = .12, type = 'square', vol = .08, slide = freq) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(slide, t + len);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
+}
+function sound() {
+  if (audio) return audio.resume();
+  audio = new AudioContext(); engine = audio.createOscillator(); engineGain = audio.createGain();
+  engine.type = 'triangle'; engineGain.gain.value = 0; engine.connect(engineGain).connect(audio.destination); engine.start();
+}
+
+// --- game ---
+const game = window.game = {on: false, z: 0, off: 0, v: 0, time: 60, score: 0, load: 0, boost: 0, stun: 0, next: 30, gate: 130};
+game.peek = () => things;                  // for testing from the console
+const keys = new Set();
+addEventListener('keydown', e => { if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault(); keys.add(e.key); });
+addEventListener('keyup', e => keys.delete(e.key));
+addEventListener('pointerdown', e => { if (game.on) keys.add(e.clientX < innerWidth / 2 ? 'ArrowLeft' : 'ArrowRight'); });
+for (const ev of ['pointerup', 'pointercancel', 'blur']) addEventListener(ev, () => keys.clear());
+
+function toast(text) { const t = $('toast'); t.textContent = text; t.className = ''; void t.offsetWidth; t.className = 'show'; }
+function showLoad() {
+  stack.clear();
+  for (let i = 0; i < Math.min(game.load, 8); i++) part(stack, 'box', '#d69a5b', [.6, .42, .55], [0, 1.35 + i * .45, .75]);
+}
+function reset() {
+  things.forEach(t => scene.remove(t.mesh)); things = [];
+  chunks.forEach(c => scene.remove(c)); chunks.length = 0;
+  for (let i = -1; i < 7; i++) chunks.push(chunk(i * CHUNK));
+  Object.assign(game, {z: 0, off: 0, v: 0, time: 60, score: 0, load: 0, boost: 0, stun: 0, next: 30, gate: 130});
+  showLoad();
+}
+function populate() {
+  while (game.next < game.z + 220) {
+    const hard = Math.min(game.z / 2500, 1), r = Math.random();
+    if (Math.abs(game.next - game.gate) > 12) {
+      if (r < .45) { const off = rand(); for (let i = 0; i < 3; i++) add('parcel', game.next + i * 4, off); }
+      else if (r < .75) add('cow', game.next, rand());
+      else add('truck', game.next + 40, rand());
+    }
+    game.next += 26 - hard * 11 + Math.random() * 8;
+  }
+  if (game.gate < game.z + 220 && !things.some(t => t.kind === 'gate' && !t.passed)) add('gate', game.gate, 0);
+}
+function hit(t) {
+  if (t.kind === 'parcel') { game.load++; showLoad(); beep(620 + game.load * 45, .1, 'square', .06, 900 + game.load * 45); t.passed = true; scene.remove(t.mesh); }
+  else if (t.kind === 'gate') {
+    t.passed = true; game.gate += 230;
+    if (!game.load) return toast('Nothing to deliver!');
+    const pts = game.load * game.load * 10, secs = Math.min(game.load, 6);
+    game.score += pts; game.time += secs; toast(`Delivered! +${pts} · +${secs}s`);
+    game.load = 0; showLoad(); [523, 659, 784].forEach((f, i) => setTimeout(() => beep(f, .18), i * 90));
+  } else if (!game.stun) {
+    game.stun = 1.4; game.v *= .25; game.boost = 0; toast(t.kind === 'cow' ? 'Moo! 🐄' : 'CRASH!');
+    game.load = 0; showLoad(); beep(180, .5, 'sawtooth', .15, 40); t.passed = true;
+  }
+}
+function update(dt) {
+  game.time -= dt;
+  game.stun = Math.max(0, game.stun - dt);
+  if (keys.has(' ') && game.boost <= -2) { game.boost = 1.5; beep(200, .6, 'sawtooth', .08, 700); }
+  game.boost -= dt;
+  const brake = keys.has('ArrowDown');
+  const top = brake ? 12 : game.boost > 0 ? 46 : 27 + Math.min(game.z / 200, 9);
+  game.v += (top - game.v) * dt * (brake ? 3 : 1.1);
+  const steer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+  const bend = (curve(game.z + 6) - curve(game.z)) / 6;                 // the road pulls you out on curves
+  game.off += (steer * 11 - bend * game.v * .12) * dt;
+  if (Math.abs(game.off) > HALF - .4) { game.off = Math.sign(game.off) * (HALF - .4); game.v *= 1 - dt * 1.8; }
+  game.z += game.v * dt;
+  lean.rotation.z += (-steer * .35 - lean.rotation.z) * dt * 9;
+  lean.visible = game.stun === 0 || Math.floor(game.stun * 12) % 2 === 0;
+
+  populate();
+  for (const t of things) {
+    t.z += t.vz * dt; t.off += t.vx * dt;
+    if (Math.abs(t.off) > HALF - 1) t.vx *= -1;
+    if (t.kind === 'parcel') t.mesh.rotation.y += dt * 2.5;
+    if (t.kind === 'cow') t.mesh.rotation.y = t.vx > 0 ? 0 : Math.PI;
+    place(t.mesh, t.z, t.off);
+    if (t.passed) continue;
+    const [w, d] = SIZE[t.kind], dx = Math.abs(t.off - game.off), dz = t.z - game.z;
+    if (Math.abs(dz) < d && dx < w) hit(t);
+    else if (dz < -d) {
+      t.passed = true;
+      if (t.kind === 'gate') game.gate += 230;
+      else if (t.kind !== 'parcel' && dx < w + 1.3 && !game.stun) { game.score += 15; toast('Close one! +15'); beep(900, .08, 'sine', .1, 1400); }
+    }
+  }
+  things = things.filter(t => { const keep = t.z > game.z - 20 && !(t.kind === 'parcel' && t.passed && !t.mesh.parent); if (!keep) scene.remove(t.mesh); return keep; });
+  while (chunks[0].userData.z0 + CHUNK * 2 < game.z) {
+    const old = chunks.shift(); scene.remove(old);
+    old.traverse(o => { if (o.isMesh && !Object.values(geo).includes(o.geometry)) o.geometry.dispose(); });
+    chunks.push(chunk(chunks.at(-1).userData.z0 + CHUNK));
+  }
+  if (game.time <= 0) end();
+}
+function end() {
+  game.on = false; game.time = 0; keys.clear();
+  let best = 0; try { best = +localStorage.courierBest || 0; localStorage.courierBest = Math.max(best, game.score); } catch {}
+  $('intro').innerHTML = `Time's up! You scored <b>${game.score}</b>.${game.score > best ? ' New best! 🎉' : ` Best: ${best}.`}`;
+  $('go').textContent = 'Ride again'; $('menu').hidden = false;
+}
+$('go').onclick = () => { sound(); reset(); game.on = true; $('menu').hidden = true; $('go').blur(); };
+
+reset();
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  if (game.on) update(dt);
+  if (engine) { engine.frequency.value = 45 + game.v * 3; engineGain.gain.value = game.on ? .035 : 0; }
+  place(bike, game.z, game.off);
+  bike.rotation.y = Math.atan((curve(game.z) - curve(game.z + 2)) / 2);
+  camera.position.set(curve(game.z - 9) + game.off * .75, hill(game.z - 9) + 5.2, -(game.z - 9));
+  camera.lookAt(curve(game.z + 12) + game.off * .5, hill(game.z + 12) + 1.5, -(game.z + 12));
+  camera.fov += ((game.boost > 0 ? 78 : 62) - camera.fov) * dt * 5; camera.updateProjectionMatrix();
+  far.position.set(camera.position.x, camera.position.y - 6, camera.position.z);
+  $('time').textContent = `⏱ ${Math.ceil(game.time)}`;
+  $('score').textContent = `★ ${game.score}`;
+  $('load').textContent = `📦 ${game.load}`;
+  $('speed').textContent = `${Math.round(game.v * 2.4)} km/h${game.boost <= -2 ? ' · boost ready' : ''}`;
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
